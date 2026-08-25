@@ -1,5 +1,7 @@
 const fs = require('fs').promises;
 const path = require('path');
+const { toCsv } = require('./lib/csv');
+const { extractYear } = require('./lib/report-parser');
 
 class BFRODataManager {
     constructor(dataDir = './bfro_data') {
@@ -63,19 +65,21 @@ class BFRODataManager {
                     // Essential identifiers
                     id: sighting.id,
                     reportNumber: sighting.reportNumber,
-                    title: sighting.title,
-                    
-                    // Temporal data
+                    title: sighting.reportTitle || sighting.title,
+
+                    // Temporal data. `timeOfDay` was published here but nothing
+                    // ever populated it; `month` is the real BFRO field.
                     date: sighting.date,
                     season: sighting.season,
-                    timeOfDay: sighting.timeOfDay,
-                    year: this.extractYear(sighting.date),
-                    
+                    month: sighting.month,
+                    year: this.resolveYear(sighting),
+
                     // Location context
                     state: sighting.stateName,
                     stateCode: sighting.stateCode,
                     county: sighting.countyName,
                     nearestTown: sighting.nearestTown,
+                    nearestRoad: sighting.nearestRoad,
                     locationDescription: sighting.locationDetails,
                     
                     // Report details
@@ -110,46 +114,51 @@ class BFRODataManager {
     }
 
     createAnalysisCSV(sightings) {
+        // `timeOfDay` used to be a column here but no scraper ever produced it,
+        // so every row was blank. `month` is a real BFRO field and replaces it.
         const headers = [
-            'id', 'reportNumber', 'title', 'date', 'year', 'season', 'timeOfDay',
-            'state', 'stateCode', 'county', 'nearestTown',
-            'latitude', 'longitude', 'geocodingConfidence',
+            'id', 'reportNumber', 'title', 'date', 'year', 'season', 'month',
+            'state', 'stateCode', 'county', 'nearestTown', 'nearestRoad',
+            'latitude', 'longitude', 'geocodingConfidence', 'geocodingService',
             'classification', 'locationDescription',
             'observed', 'environment', 'timeAndConditions',
-            'url', 'scrapedAt', 'dataQualityScore'
+            'url', 'submittedBy', 'scrapedAt', 'dataQualityScore'
         ];
 
         const rows = sightings.map(sighting => {
             const quality = this.assessDataQuality(sighting);
             return [
-                sighting.id || '',
-                sighting.reportNumber || '',
-                (sighting.title || '').replace(/"/g, '""'),
-                sighting.date || '',
-                this.extractYear(sighting.date) || '',
-                sighting.season || '',
-                sighting.timeOfDay || '',
-                sighting.stateName || '',
-                sighting.stateCode || '',
-                sighting.countyName || '',
-                sighting.nearestTown || '',
-                sighting.latitude || '',
-                sighting.longitude || '',
-                sighting.confidence || '',
-                sighting.classification || '',
-                (sighting.locationDetails || '').replace(/"/g, '""'),
-                (sighting.observed || '').replace(/"/g, '""'),
-                (sighting.environment || '').replace(/"/g, '""'),
-                (sighting.timeAndConditions || '').replace(/"/g, '""'),
-                sighting.url || '',
-                sighting.scrapedAt || '',
+                sighting.id,
+                sighting.reportNumber,
+                sighting.reportTitle || sighting.title,
+                sighting.date,
+                this.resolveYear(sighting),
+                sighting.season,
+                sighting.month,
+                sighting.stateName,
+                sighting.stateCode,
+                sighting.countyName,
+                sighting.nearestTown,
+                sighting.nearestRoad,
+                sighting.latitude,
+                sighting.longitude,
+                sighting.confidence,
+                sighting.service,
+                sighting.classification,
+                sighting.locationDetails,
+                sighting.observed,
+                sighting.environment,
+                sighting.timeAndConditions,
+                sighting.url,
+                sighting.submittedBy,
+                sighting.scrapedAt,
                 quality.score
             ];
         });
 
-        return [headers, ...rows]
-            .map(row => row.map(cell => `"${cell}"`).join(','))
-            .join('\n');
+        // Encoding is centralised so every column is escaped, not just the
+        // four that used to be handled by hand.
+        return toCsv(headers, rows);
     }
 
     assessDataQuality(sighting) {
@@ -252,9 +261,16 @@ class BFRODataManager {
     }
 
     extractYear(dateString) {
-        if (!dateString) return null;
-        const match = dateString.match(/\b(19|20)\d{2}\b/);
-        return match ? parseInt(match[0]) : null;
+        return extractYear(dateString);
+    }
+
+    /**
+     * Prefer the report's own YEAR field over guessing from the date string.
+     * BFRO writes free text there ("Early 1990's"), which the old four-digit
+     * check discarded entirely.
+     */
+    resolveYear(sighting) {
+        return extractYear(sighting.year) ?? extractYear(sighting.date);
     }
 
     isValidDate(dateString) {

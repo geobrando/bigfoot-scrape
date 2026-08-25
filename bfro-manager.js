@@ -17,6 +17,13 @@ const BFRODataManager = require('./bfro-data-manager');
 const fs = require('fs').promises;
 const path = require('path');
 
+const {
+    isGeocoded,
+    hasAnyGeocodingData,
+    clearGeocodingFields
+} = require('./lib/geocoding-fields');
+const { SightingsDatabase } = require('./lib/database');
+
 class BFROManager {
     constructor(options = {}) {
         this.dataDir = options.dataDir || './bfro_data';
@@ -163,20 +170,8 @@ class BFROManager {
                         (options.clearLowConfidence && report.confidence < 0.4);
                     
                     if (shouldClear) {
-                        // Clear geocoding data
-                        const cleaned = { ...report };
-                        delete cleaned.latitude;
-                        delete cleaned.longitude;
-                        delete cleaned.confidence;
-                        delete cleaned.service;
-                        delete cleaned.geocoded;
-                        delete cleaned.formatted_address;
-                        delete cleaned.geocoded_at;
-                        delete cleaned.accuracy;
-                        delete cleaned.geocoded_query;
-                        delete cleaned.geocode_failed;
                         clearedCount++;
-                        return cleaned;
+                        return clearGeocodingFields(report);
                     }
                     return report;
                 });
@@ -193,7 +188,7 @@ class BFROManager {
                 }
             }
             
-            const alreadyGeocoded = reports.filter(r => r.latitude && r.longitude && !r.geocode_failed).length;
+            const alreadyGeocoded = reports.filter(isGeocoded).length;
             const needGeocoding = reports.length - alreadyGeocoded;
             
             console.log(`✅ Already geocoded: ${alreadyGeocoded}`);
@@ -217,18 +212,15 @@ class BFROManager {
                 useFallback: options.noFallback !== true
             };
             
-            console.log('🔍 DEBUG ENVIRONMENT VARIABLES:');
-            console.log('  process.env.OPENCAGE_API_KEY:', process.env.OPENCAGE_API_KEY ? `${process.env.OPENCAGE_API_KEY.substring(0,8)}...` : 'UNDEFINED');
-            console.log('  process.env.GOOGLE_GEOCODING_API_KEY:', process.env.GOOGLE_GEOCODING_API_KEY ? `${process.env.GOOGLE_GEOCODING_API_KEY.substring(0,8)}...` : 'UNDEFINED');
+            // Report which services are configured without echoing key material.
+            const configured = ['opencage', 'google']
+                .filter(svc => geocoderOptions[`${svc}ApiKey`]);
+            console.log(
+                configured.length > 0
+                    ? `🔑 API keys configured for: ${configured.join(', ')}`
+                    : '🔑 No API keys configured — only Nominatim is available'
+            );
 
-            console.log('🔍 DEBUG OPTIONS RECEIVED:');
-            console.log('  options.opencageApiKey:', options.opencageApiKey ? `${options.opencageApiKey.substring(0,8)}...` : 'UNDEFINED');
-            console.log('  options.googleApiKey:', options.googleApiKey ? `${options.googleApiKey.substring(0,8)}...` : 'UNDEFINED');
-
-            console.log('🔍 DEBUG FINAL GEOCODER OPTIONS:');
-            console.log('  geocoderOptions.opencageApiKey:', geocoderOptions.opencageApiKey ? `${geocoderOptions.opencageApiKey.substring(0,8)}...` : 'UNDEFINED');
-            console.log('  geocoderOptions.googleApiKey:', geocoderOptions.googleApiKey ? `${geocoderOptions.googleApiKey.substring(0,8)}...` : 'UNDEFINED');
-            
             const geocoder = new BFROGeocoder(geocoderOptions);
             
             console.log(`🎯 Primary service: ${geocoder.primaryService || 'Unknown'}`);
@@ -333,7 +325,7 @@ class BFROManager {
             });
             
             console.log('\n📊 Quality Summary:');
-            console.log(`   Total reports: ${result.stats.total_reports}`);
+            console.log(`   Total reports: ${result.stats.total_sightings}`);
             console.log(`   Geocoded: ${result.stats.geocoded} (${result.stats.geocoding_rate}%)`);
             console.log(`   Quality distribution:`, result.stats.quality_distribution);
             
@@ -379,6 +371,45 @@ USAGE:
   node bfro-manager.js geocode --opencage-api-key=YOUR_KEY
   node bfro-manager.js geocode --opencage-api-key=YOUR_KEY --test
         `);
+    }
+
+    async clearGeocodingData(options = {}) {
+        const db = new SightingsDatabase(this.dataDir);
+        const reports = await db.load();
+
+        if (reports.length === 0) {
+            console.log('❌ No reports found — run a scrape first');
+            return;
+        }
+
+        console.log(`📊 Found ${reports.length} reports`);
+
+        const affected = reports.filter(hasAnyGeocodingData).length;
+        if (affected === 0) {
+            console.log('ℹ️  No geocoding data found to clear');
+            return;
+        }
+
+        console.log(`🔍 ${affected} reports carry geocoding data`);
+
+        if (!options.force) {
+            console.log('⚠️  This permanently removes all geocoding data.');
+            console.log('   Re-run with --force to confirm.');
+            return;
+        }
+
+        const cleared = reports.map(report =>
+            hasAnyGeocodingData(report) ? clearGeocodingFields(report) : report
+        );
+
+        // save() backs up before writing; the report count is unchanged, so the
+        // shrink guard is satisfied without needing an override.
+        const result = await db.save(cleared, { reason: 'before_clear' });
+
+        console.log(`✅ Cleared geocoding data from ${affected} reports`);
+        if (result.backupPath) {
+            console.log(`💾 Backup: ${path.basename(result.backupPath)}`);
+        }
     }
 }
 
@@ -465,8 +496,14 @@ async function main() {
                 });
                 break;
                 
+            case 'clear':
+                await manager.clearGeocodingData({
+                    force: options.force
+                });
+                break;
+                
             case 'test':
-                await manager.scraper.testScrapeAlaska();
+                await manager.scraper.testScrapeAlaska({ persist: options.persist === true });
                 break;
                 
             case 'help':
@@ -480,10 +517,12 @@ Usage:
 SCRAPING COMMANDS:
   full                    - Perform initial full scrape of all reports (2-4 hours)
   update                  - Check for and scrape only new reports (10-30 minutes)  
-  test                    - Test scrape a few reports from Alaska
+  test                    - Dry-run scrape of a few Alaska reports (does not
+                            modify the database; add --persist to save them)
 
 DATA PROCESSING COMMANDS:
   geocode [options]       - Geocode location descriptions to coordinates
+  clear [options]         - Clear all geocoding data from reports (requires --force)
   process [options]       - Convert data to analysis formats (GeoJSON, CSV, etc.)
   status                  - Show current database and geocoding status
   analyze                 - Analyze current geocoding service usage and costs

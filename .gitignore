@@ -4,6 +4,7 @@ package-lock.json
 
 # Environment variables (NEVER commit API keys!)
 .env
+.envrc
 
 # Data directories
 bfro_data/

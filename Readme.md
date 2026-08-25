@@ -7,7 +7,7 @@ A comprehensive Node.js application for scraping, geocoding, and analyzing Bigfo
 - **Complete Web Scraping** - Extract all BFRO sighting reports with detailed information
 - **🏆 Optimal Multi-Service Geocoding** - OpenCage primary + Google fallback for best accuracy/cost balance
 - **Enhanced Road Query Building** - Includes nearestRoad data for improved geocoding precision
-- **Perfect State Validation** - 100% accuracy in state/location validation using boundary boxes
+- **State and country validation** - Results outside the United States, or outside the report's own state, are rejected
 - **Smart Cost Optimization** - 5x cost savings vs Google-only approach
 - **Flexible API Key Management** - Command line, .env file, or system environment variables
 - **Data Processing Pipeline** - Generate analysis-ready CSV and mapping-ready GeoJSON files
@@ -20,19 +20,23 @@ A comprehensive Node.js application for scraping, geocoding, and analyzing Bigfo
 
 Based on comprehensive testing with BFRO location descriptions:
 
-| Service     | Success | Confidence | State Valid  | Cost/1K  | Free Tier    | Recommendation |
-|-------------|---------|------------|--------------|----------|--------------|----------------|
-| **OpenCage** | 100%    | 39.6%      | **100%** ✅  | $1       | 2,500/day    | **Primary**    |
-| **Google**   | 100%    | 52.8%      | 92%          | $5       | 28,500/month | **Fallback**   |
-| **Nominatim** | 100%   | 19.4%      | **100%** ✅  | FREE     | Unlimited    | **Backup**     |
+| Service       | Confidence | Cost/1K | Free Tier    | Role     |
+|---------------|------------|---------|--------------|----------|
+| **OpenCage**  | moderate   | $1      | 2,500/day    | Primary  |
+| **Google**    | highest    | $5      | 28,500/month | Fallback |
+| **Nominatim** | lowest     | FREE    | Unlimited    | Backup   |
 
-### 🎯 Optimal Strategy: OpenCage → Google → Nominatim
+> The success-rate and state-validation percentages previously quoted here came
+> from an ad-hoc comparison that is not reproducible from anything in this
+> repository. Treat the table above as a description of roles and pricing, not
+> as measured accuracy.
 
-- ✅ **Perfect state validation** (100% accuracy with boundary boxes)
-- ✅ **Cost effective** (~$10 per 10,000 requests vs $50+ Google-only)
-- ✅ **High success rate** (99.7+ geocoding success)
-- ✅ **Enhanced road queries** (+7% confidence boost from nearestRoad data)
-- ✅ **Smart fallback** (Expensive Google only for difficult cases)
+### 🎯 Strategy: OpenCage → Google → Nominatim
+
+- **Cost effective** — the expensive service is consulted only when the cheap one falls short
+- **Validated** — results outside the US, or outside the report's own state, are discarded
+- **Road-enhanced queries** — `nearestRoad` is folded into the location query
+- **Quota aware** — a service is dropped for the rest of the run once its daily limit is hit
 
 ## 📁 Project Structure
 
@@ -47,15 +51,21 @@ bfro_data/
 └── logs/                       # Detailed session logs
 
 Core Files:
-├── bfro-manager.js            # Main CLI application
+├── bfro-manager.js           # CLI entry point and workflow orchestration
 ├── bfro-scraper.js           # Web scraping engine
 ├── bfro-geocoder.js          # Multi-service geocoding
-├── bfro-data-manager.js      # Data processing & export
-├── state-boundary-box.csv    # State validation data
+├── bfro-data-manager.js      # CSV / GeoJSON export and quality scoring
+├── lib/
+│   ├── report-parser.js      # BFRO report page -> report object
+│   ├── location-query.js     # Query building and cache keys
+│   ├── geocoding-fields.js   # The fields geocoding writes
+│   ├── database.js           # Guarded load / save / merge
+│   ├── request-queue.js      # Rate limiting and concurrency
+│   └── csv.js                # RFC 4180 encoding
+├── test/                     # node:test suite + HTML fixtures
 ├── .env                      # API keys (create from .env.example)
-├── package.json              # Dependencies
-└── docs/                     # Comprehensive documentation
-    ├── api-reference.md      # Complete command documentation
+└── docs/
+    ├── api-reference.md      # Command documentation
     ├── geocoding.md          # Geocoding configuration guide
     └── architecture.md       # System architecture details
 ```
@@ -101,7 +111,10 @@ GOOGLE_GEOCODING_API_KEY=your_google_key_here
 ### 3. Basic Workflow
 
 ```bash
-# Test the system
+# Run the unit tests (no network, no API keys needed)
+npm test
+
+# Verify scraping against the live site (dry run: does not touch the database)
 node bfro-manager.js test
 
 # Check current status
@@ -109,9 +122,14 @@ node bfro-manager.js status
 
 # Complete workflow
 node bfro-manager.js full      # Initial scrape (2-4 hours)
-node bfro-manager.js geocode   # Add coordinates (optimal config)
+node bfro-manager.js geocode   # Add coordinates
 node bfro-manager.js process   # Generate analysis files
 ```
+
+**On safety:** `test` is a dry run — it scrapes a few Alaska reports, prints what
+it parsed, and leaves the database untouched unless you pass `--persist`. Every
+command that writes the database backs it up first and refuses to replace it
+with a small fraction of its contents.
 
 ## 📋 Command Reference
 
@@ -119,9 +137,10 @@ node bfro-manager.js process   # Generate analysis files
 
 ```bash
 # SCRAPING
-node bfro-manager.js full      # Complete database scrape (2-4 hours)
+node bfro-manager.js full      # Complete database scrape (2-4 hours, checkpoints per state)
 node bfro-manager.js update    # Incremental update (10-30 min)
-node bfro-manager.js test      # Test scrape (Alaska only)
+node bfro-manager.js test      # Dry-run scrape of a few Alaska reports
+node bfro-manager.js test --persist   # ...and merge them into the database
 
 # GEOCODING  
 node bfro-manager.js geocode   # Optimal multi-service geocoding
@@ -182,8 +201,7 @@ The system automatically chooses optimal configuration based on available API ke
 
 ```javascript
 if (opencageKey && googleKey) {
-    // 🏆 OPTIMAL: OpenCage → Google → Nominatim
-    // Perfect state validation + cost optimization
+    // OpenCage → Google → Nominatim
 } else if (opencageKey) {
     // BUDGET: OpenCage → Nominatim
 } else if (googleKey) {
@@ -204,9 +222,9 @@ Complete structured data with enhanced geocoding results:
   "reportNumber": "12345", 
   "title": "Report title",
   "date": "June 2023",
-  "year": 2023,
+  "year": "2023",
   "season": "Summer",
-  "timeOfDay": "Evening",
+  "month": "June",
   "locationDetails": "Near old logging road...",
   "nearestTown": "Smalltown",
   "nearestRoad": "Highway 101",
@@ -228,11 +246,11 @@ Complete structured data with enhanced geocoding results:
 
 ### 2. Analysis CSV (`bfro_sightings.csv`)
 Optimized for statistical analysis and spreadsheet applications with these columns:
-- Basic info: `id`, `report_number`, `title`, `date`, `year`, `season`, `time_of_day`
-- Location: `state`, `state_code`, `county`, `nearest_town`, `nearest_road`
-- Coordinates: `latitude`, `longitude`, `geocoding_confidence`, `geocoding_service`
-- Content: `classification`, `location_description`, `report_url`
-- Quality: `data_quality_score`, `scraped_at`
+- Basic info: `id`, `reportNumber`, `title`, `date`, `year`, `season`, `month`
+- Location: `state`, `stateCode`, `county`, `nearestTown`, `nearestRoad`
+- Coordinates: `latitude`, `longitude`, `geocodingConfidence`, `geocodingService`
+- Content: `classification`, `locationDescription`, `observed`, `environment`, `timeAndConditions`
+- Provenance: `url`, `submittedBy`, `scrapedAt`, `dataQualityScore`
 
 ### 3. Mapping GeoJSON (`bfro_sightings.geojson`)
 Ready for mapping libraries (Leaflet, Mapbox, etc.) with full geographic properties and metadata.
@@ -267,21 +285,17 @@ Ready for mapping libraries (Leaflet, Mapbox, etc.) with full geographic propert
 
 ### Enhanced Road Query Building
 
-The geocoder now includes `nearestRoad` data in queries for improved accuracy:
+Query building lives in `lib/location-query.js`, shared by the geocoder and the
+cache-restore script so the two cannot drift apart. Queries escalate from most
+to least specific:
 
-```javascript
-// Enhanced query building includes road information
-buildLocationQuery(report) {
-    const parts = [];
-    if (report.locationDetails) parts.push(report.locationDetails);
-    if (report.nearestRoad) parts.push(this.formatRoadReference(report.nearestRoad));
-    if (report.nearestTown) parts.push(report.nearestTown);
-    if (report.countyName) parts.push(`${report.countyName} County`);
-    if (report.stateName) parts.push(report.stateName);
-    parts.push('USA');
-    return parts.join(', ');
-}
-```
+1. `locationDetails, road, town, county, state, USA`
+2. Road-focused variants (`road, town, state, USA`)
+3. Progressively coarser fallbacks, down to `state, USA`
+
+Each rung is cached separately under a hash of its query string. **Changing the
+query format invalidates the entire existing cache** — `test/location-query.test.js`
+pins the format to make that change deliberate.
 
 ### Smart Caching System
 
@@ -338,7 +352,23 @@ node bfro-manager.js [command] --logLevel=DEBUG
 
 # Check operation logs
 ls bfro_data/logs/
+
+# Report ids that could not be fetched are recorded per run
+ls bfro_data/logs/failed_reports_*.json
 ```
+
+## 🧪 Tests
+
+```bash
+npm test          # full suite
+npm run test:watch
+node --test test/report-parser.test.js   # one file
+```
+
+The suite uses Node's built-in `node:test` — no test framework dependency. It
+makes no network requests: scraping is checked against saved HTML fixtures in
+`test/fixtures/`, and the geocoder tests stub `axios.get`, so running them never
+touches a paid API.
 
 ## 📚 Documentation
 

@@ -75,19 +75,22 @@ class BFROManager {
 **Architecture**:
 ```javascript
 class BFROScraper {
-    // Queue-based request management
-    async makeRequest(url, retries = 0) {
-        // Rate limiting + retry logic
-    }
+    // Delegates rate limiting, concurrency and retries to lib/request-queue
+    async makeRequest(url)
 
     // Hierarchical data extraction
     async getStates() → getCounties() → getReportIds() → getReportDetails()
-    
-    // Workflow methods
-    async performFullScrape()
+
+    // Workflow methods; both merge into the database rather than overwriting it
+    async performFullScrape()      // checkpoints after each state
     async performIncrementalUpdate()
 }
 ```
+
+Report parsing lives in `lib/report-parser.js`. BFRO marks every field up as
+`<p><span class="field">LABEL:</span> value</p>`, so the labels are read off the
+markup. An earlier version flattened the page to text and ran per-field regexes
+over it, which silently lost every value beginning with a capital letter.
 
 ### 3. bfro-geocoder.js - Multi-Service Geocoding
 
@@ -96,7 +99,7 @@ class BFROScraper {
 **Key Responsibilities**:
 - Multi-service geocoding with fallback
 - Enhanced road query building
-- State validation using boundary data
+- State and US-bounds validation of results
 - Caching and performance optimization
 - Service usage tracking and cost management
 
@@ -207,7 +210,6 @@ bfro_data/
 ├── bfro_sightings.json      # Master database
 ├── bfro_sightings.csv       # Analysis export
 ├── bfro_sightings.geojson   # Mapping export
-├── state-boundary-box.csv   # Validation data
 ├── scrape_tracking.json     # System metadata
 ├── cache/
 │   └── geocoding_cache.json # Request cache
@@ -226,11 +228,11 @@ bfro_data/
   "id": "12345",
   "reportNumber": "12345",
   
-  // Temporal data
+  // Temporal data. BFRO writes free text, so these stay strings.
   "date": "June 2023",
-  "year": 2023,
+  "year": "Early 1990's",
   "season": "Summer",
-  "timeOfDay": "evening",
+  "month": "June",
   
   // Location hierarchy
   "stateName": "Washington",
@@ -241,9 +243,11 @@ bfro_data/
   "locationDetails": "Near the old logging road...",
   
   // Report content
-  "title": "Sighting report title",
+  "reportTitle": "Sighting report title",
   "observed": "Large bipedal creature...",
   "classification": "Class A",
+  "submittedBy": "witness",
+  "followUpInvestigation": "BFRO investigator notes...",
   
   // Geocoding results
   "latitude": 47.1234,
@@ -265,27 +269,22 @@ bfro_data/
 
 The system builds location queries using a hierarchical approach:
 
+Defined once in `lib/location-query.js` and imported by both the geocoder and
+the cache-restore script:
+
 ```javascript
-buildLocationQuery(report) {
+function buildLocationQuery(report) {
     const parts = [];
-    
-    // 1. Primary description
-    if (report.locationDetails) {
-        parts.push(report.locationDetails);
-    }
-    
-    // 2. Road enhancement (NEW)
-    if (report.nearestRoad) {
-        const formattedRoad = this.formatRoadReference(report.nearestRoad);
-        parts.push(formattedRoad);
-    }
-    
-    // 3. Geographic hierarchy
-    parts.push(report.nearestTown);
-    parts.push(`${report.countyName} County`);
-    parts.push(report.stateName);
+    if (report.locationDetails) parts.push(report.locationDetails);
+
+    const road = formatRoadReference(report.nearestRoad);
+    if (road) parts.push(road);
+
+    if (report.nearestTown) parts.push(report.nearestTown);
+    if (report.countyName) parts.push(`${report.countyName} County`);
+    if (report.stateName) parts.push(report.stateName);
+
     parts.push('USA');
-    
     return parts.join(', ');
 }
 ```
@@ -295,225 +294,77 @@ buildLocationQuery(report) {
 Transforms road references for better geocoding:
 
 ```javascript
-"Hwy 101" → "Highway 101"
-"Main St" → "Main Street"  
-"Old logging road" → "Old logging road Road"
-```
-
-### State Validation System
-
-Uses `state-boundary-box.csv` for geographic validation:
-
-```javascript
-validateState(coordinates, expectedState) {
-    const stateBounds = this.loadStateBoundaryBox(expectedState);
-    const [lat, lng] = coordinates;
-    
-    return lat >= stateBounds.south && 
-           lat <= stateBounds.north &&
-           lng >= stateBounds.west && 
-           lng <= stateBounds.east;
-}
+"Hwy 101"     → "Highway 101"   // leading abbreviation, before a route number
+"Main St"     → "Main Street"   // trailing abbreviation
+"Old Logging" → "Old Logging Road"
+"St Helens"   → "St Helens Road" // not "Street Helens"
+"I-90"        → "I-90"           // route designators left alone
 ```
 
 ## Performance Optimizations
 
-### 1. Request Queue Management
+### 1. Request queue (`lib/request-queue.js`)
+
+Concurrency and rate limiting are enforced in one place. The slot is claimed
+synchronously before any `await`, which is what makes `maxConcurrent` a real
+bound:
 
 ```javascript
-class RequestQueue {
-    constructor(maxConcurrent = 3, delay = 2000) {
-        this.queue = [];
-        this.active = 0;
-        this.maxConcurrent = maxConcurrent;
-        this.delay = delay;
-    }
-    
-    async add(requestFn) {
-        return new Promise((resolve, reject) => {
-            this.queue.push({ requestFn, resolve, reject });
-            this.process();
-        });
+#pump() {
+    while (this.active < this.maxConcurrent && this.pending.length > 0) {
+        const item = this.pending.shift();
+        this.active++;          // claimed before any awaiting happens
+        this.#run(item);
     }
 }
 ```
 
-### 2. Intelligent Caching
+Retries are re-queued rather than run recursively, so a retry also waits its
+turn behind other pending work.
+
+### 2. Caching (`lib/location-query.js` + the geocoder)
 
 ```javascript
-// Hash-based cache keys for efficient storage
-generateCacheKey(query) {
+generateQueryHash(query) {
     return crypto.createHash('sha256')
                  .update(query.toLowerCase().trim())
                  .digest('hex')
                  .substring(0, 16);
 }
-
-// Cache hit optimization
-async geocodeLocation(report) {
-    const cacheKey = this.generateCacheKey(query);
-    if (this.cache.has(cacheKey)) {
-        return this.cache.get(cacheKey);
-    }
-    // ... proceed with geocoding
-}
 ```
 
-### 3. Incremental Processing
+Every rung of the escalation ladder is cached under its own key, and failures
+are cached as `null` so they are not retried. The cache is written through a
+temporary file and renamed, so an interrupted run cannot truncate it.
 
-The system tracks processed items to avoid redundant work:
+### 3. Checkpointing
 
-```javascript
-// Tracking system
-this.tracking = {
-    scrapedReports: new Set(),      // Already scraped report IDs
-    stateLastUpdated: {},           // Last update timestamp per state
-    geocodingStats: {},             // Service performance metrics
-    lastFullScrape: null,
-    lastIncrementalScrape: null
-};
-```
+A full scrape saves after each state and clears its in-memory buffer, so a crash
+costs at most one state rather than the whole run. Saves go through
+`SightingsDatabase.merge`, which keys on report id.
 
-## Error Handling and Resilience
+## Data integrity
 
-### 1. Layered Error Handling
+`lib/database.js` is the only thing that writes `bfro_sightings.json`. It:
 
-```javascript
-// Application level
-try {
-    await this.performFullScrape();
-} catch (error) {
-    await this.logError(error, 'Full scrape failed');
-    throw error;
-}
+- backs up the previous contents before every write;
+- refuses to replace the database with less than 90% of its report count unless
+  `allowShrink` is passed;
+- throws on a corrupt database rather than reporting it as empty, so a parse
+  error cannot be followed by a write that destroys the file;
+- merges by report id, so re-scraping cannot duplicate reports and cannot
+  clobber coordinates the scraper does not produce.
 
-// Service level  
-async makeRequest(url, retries = 0) {
-    try {
-        return await this.client.get(url);
-    } catch (error) {
-        if (retries < this.maxRetries) {
-            return this.makeRequest(url, retries + 1);
-        }
-        throw error;
-    }
-}
-```
+## Validation
 
-### 2. Graceful Degradation
+There is no bounding-box validation. `state-bounding-boxes.csv` sits in the
+repository but no code reads it. What actually runs is:
 
-```javascript
-// Geocoding fallback chain
-async geocodeLocation(report) {
-    // Try primary service
-    let result = await this.tryPrimaryService(query);
-    
-    // Try enhanced road queries
-    if (!result && report.nearestRoad) {
-        result = await this.tryRoadEnhancedQueries(report);
-    }
-    
-    // Try fallback services
-    if (!result) {
-        result = await this.tryFallbackServices(query);
-    }
-    
-    return result; // May be null, but system continues
-}
-```
-
-### 3. Data Integrity
-
-```javascript
-// Automatic backups before major operations
-async geocodeReports(reports) {
-    const timestamp = new Date().toISOString().replace(/:/g, '-');
-    const backupFile = `bfro_sightings_backup_${timestamp}.json`;
-    await fs.copyFile(this.mainDatabase, backupFile);
-    
-    // Proceed with geocoding...
-}
-```
-
-## Logging and Monitoring
-
-### 1. Structured Logging
-
-```javascript
-async log(level, message, data = null) {
-    const logEntry = {
-        timestamp: new Date().toISOString(),
-        level: level,
-        message: message,
-        data: data,
-        session: this.sessionId
-    };
-    
-    // Console output with colors
-    console.log(`${this.colors[level]}${message}${this.colors.RESET}`);
-    
-    // File output with JSON structure
-    await fs.appendFile(this.currentLogFile, JSON.stringify(logEntry) + '\n');
-}
-```
-
-### 2. Performance Metrics
-
-```javascript
-// Service usage tracking
-this.serviceStats = {
-    google: { attempts: 0, successful: 0, failed: 0 },
-    opencage: { attempts: 0, successful: 0, failed: 0 },
-    nominatim: { attempts: 0, successful: 0, failed: 0 }
-};
-
-// Session tracking
-this.sessionMetrics = {
-    startTime: Date.now(),
-    reportsProcessed: 0,
-    errorsEncountered: 0,
-    cacheHitRate: 0
-};
-```
-
-## Extensibility Design
-
-### 1. Plugin Architecture for Geocoding Services
-
-```javascript
-// Easy to add new services
-class BFROGeocoder {
-    constructor(options) {
-        this.services = {
-            google: new GoogleGeocodingService(options.googleApiKey),
-            opencage: new OpenCageService(options.opencageApiKey),
-            nominatim: new NominatimService(),
-            // Add new services here
-            mapbox: new MapboxService(options.mapboxApiKey)
-        };
-    }
-}
-```
-
-### 2. Configurable Export Formats
-
-```javascript
-// Easy to add new export formats
-async processData(options) {
-    const processors = {
-        csv: this.createAnalysisCSV,
-        geojson: this.createGeoJSON,
-        kml: this.createKML,        // Future format
-        shapefile: this.createSHP   // Future format
-    };
-    
-    for (const [format, processor] of Object.entries(processors)) {
-        if (options.formats.includes(format)) {
-            await processor(reports);
-        }
-    }
-}
-```
+- **US bounds** — a coordinate box covering the states plus Alaska and Hawaii,
+  applied to every result.
+- **State match** — the geocoder's `formatted_address` must contain the report's
+  own `stateName`. This is a substring test, not a geometric one, and it is
+  applied per service attempt.
 
 ## Security Considerations
 
@@ -535,37 +386,28 @@ async processData(options) {
 - State boundary validation
 - Schema validation for JSON exports
 
-## Testing Strategy
+## Testing
 
-### 1. Unit Testing
+`node:test`, no framework dependency. Run with `npm test`.
 
-```javascript
-// Service-level testing
-describe('BFROGeocoder', () => {
-    it('should format road references correctly', () => {
-        const geocoder = new BFROGeocoder();
-        expect(geocoder.formatRoadReference('Hwy 101')).toBe('Highway 101');
-    });
-});
-```
+| File | Covers |
+|------|--------|
+| `report-parser.test.js` | Field extraction, against saved BFRO HTML fixtures |
+| `database.test.js` | Backup, shrink guard, merge semantics |
+| `geocoder.test.js` | Fallback chain, validation, caching, quotas (axios stubbed) |
+| `location-query.test.js` | Query building and cache-key stability |
+| `request-queue.test.js` | Concurrency bound, rate limiting, retries |
+| `csv.test.js` | RFC 4180 encoding |
+| `data-manager.test.js` | CSV and GeoJSON output shape |
+| `scraper.test.js` | Merge-not-overwrite, failure recording |
 
-### 2. Integration Testing
+No test performs network I/O. Scraper coverage uses fixtures in
+`test/fixtures/`; geocoder tests replace `axios.get`, so the suite never
+contacts a paid API.
 
-```javascript
-// End-to-end workflow testing
-describe('BFRO Manager Integration', () => {
-    it('should complete test workflow', async () => {
-        const manager = new BFROManager({ dataDir: './test_data' });
-        await manager.scraper.testScrapeAlaska();
-        // Verify outputs...
-    });
-});
-```
+Two invariants are worth calling out because violating them is silent:
 
-### 3. Performance Testing
-
-- Load testing with large datasets
-- Geocoding service response time monitoring
-- Memory usage profiling
-
-This architecture provides a solid foundation for scalable, maintainable, and extensible BFRO data processing.
+- `test/location-query.test.js` pins the query format. If it fails, every
+  cached geocoding result has been invalidated.
+- `test/geocoder.test.js` asserts that a total geocoding miss produces no
+  coordinates. A previous stub returned `Math.random()` values instead.

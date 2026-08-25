@@ -2,24 +2,27 @@
 
 ## Service Comparison & Performance
 
-Based on comprehensive testing with 25 representative BFRO reports, here are the detailed performance results:
+### Service Characteristics
 
-### Detailed Performance Metrics
+| Service | Cost (per 1000) | Free Tier | Rate Limit | Role |
+|---------|-----------------|-----------|------------|------|
+| **OpenCage** | $1 | 2,500/day | 1/sec | Primary |
+| **Google** | $5 | 28,500/month | 50/sec | Fallback |
+| **Nominatim** | FREE | Unlimited | 1/sec | Backup |
 
-| Service | Success Rate | Avg Confidence | State Validation | Cost (per 1000) | Free Tier | Rate Limit |
-|---------|-------------|----------------|------------------|-----------------|-----------|------------|
-| **OpenCage** | 100% | 39.6% | **100%** | $1 | 2,500/day | 1/sec |
-| **Google** | 100% | 52.8% | 92% | $5 | 28,500/month | 50/sec |
-| **Nominatim** | 100% | 19.4% | **100%** | FREE | Unlimited | 1/sec |
-| HERE | 56% | 0.4% | 100% | Varies | 1,000/month | Varies |
+> Earlier revisions of this document quoted success rates, average confidence
+> and state-validation percentages from a comparison that no longer exists in
+> the repository and cannot be reproduced from it. Those figures have been
+> removed rather than restated. The costs, free tiers and rate limits above come
+> from the providers' published pricing and are worth re-checking before a large
+> run.
 
-### Enhanced Road Query Impact
+### Confidence is not comparable across services
 
-The system includes `nearestRoad` data in geocoding queries, showing these improvements:
-
-- **Google**: +7.0% confidence boost with road data
-- **OpenCage**: +0.7% confidence boost with road data  
-- **Nominatim**: -29.8% confidence (road data sometimes confuses free service)
+Each service reports confidence differently, and the geocoder rescales them by a
+per-service multiplier (`SERVICE_CONFIGS` in `bfro-geocoder.js`): Google 1.0,
+OpenCage 0.9, Nominatim 0.8. Treat `confidence` as a within-service ranking
+signal, not a cross-service accuracy measure.
 
 ## Optimal Configurations
 

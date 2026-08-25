@@ -31,3 +31,8 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+# Windows "downloaded file" metadata (WSL)
+*:Zone.Identifier
+
+# Vale style packages — installed with `vale sync`, not source
+styles/

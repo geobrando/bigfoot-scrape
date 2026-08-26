@@ -23,6 +23,10 @@ node bfro-manager.js full [options]
 **Output**: `bfro_sightings.json` with ~5000+ reports  
 **Use case**: Initial database creation
 
+Checkpoints after each state, so an interrupted run keeps everything scraped so
+far. Reports are merged by id, so re-running does not duplicate or overwrite
+existing entries (including coordinates added by `geocode`).
+
 **Options**:
 - `--dataDir=PATH` - Custom data directory (default: `./bfro_data`)
 - `--logLevel=LEVEL` - Logging verbosity: DEBUG, INFO, WARN, ERROR (default: INFO)
@@ -54,7 +58,13 @@ node bfro-manager.js update
 ```
 
 #### `test`
-Test scrape a few reports from Alaska for system verification.
+Dry-run scrape of a few Alaska reports, to verify the pipeline end to end.
+
+**Does not modify the database** unless `--persist` is passed. It prints a field
+coverage table so a parsing regression is visible immediately.
+
+**Options**:
+- `--persist` - merge the scraped reports into the database
 
 ```bash
 node bfro-manager.js test [options]

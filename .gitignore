@@ -4,6 +4,7 @@ package-lock.json
 
 # Environment variables (NEVER commit API keys!)
 .env
+.envrc
 
 # Data directories
 bfro_data/
@@ -30,3 +31,8 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.temp
+# Windows "downloaded file" metadata (WSL)
+*:Zone.Identifier
+
+# Vale style packages — installed with `vale sync`, not source
+styles/

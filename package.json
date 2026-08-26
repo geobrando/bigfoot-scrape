@@ -1,6 +1,6 @@
 {
   "name": "bigfoot-scrape",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "BFRO report scraping and geocoding system",
   "main": "bfro-manager.js",
   "dependencies": {
@@ -10,16 +10,18 @@
   },
   "scripts": {
     "start": "node bfro-manager.js",
-    "test": "node bfro-manager.js test",
+    "test": "node --test \"test/*.test.js\"",
+    "test:watch": "node --test --watch \"test/*.test.js\"",
+    "scrape:test": "node bfro-manager.js test",
     "status": "node bfro-manager.js status",
     "geocode": "node bfro-manager.js geocode",
     "process": "node bfro-manager.js process"
   },
   "keywords": [
-    "bfro", 
-    "bigfoot", 
-    "scraping", 
-    "geocoding", 
+    "bfro",
+    "bigfoot",
+    "scraping",
+    "geocoding",
     "sightings"
   ],
   "author": "",

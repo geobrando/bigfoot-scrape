@@ -10,7 +10,7 @@ Node.js CLI (CommonJS, no build step) that scrapes Bigfoot sighting reports from
 
 ```bash
 npm install
-npm test                                  # 84 tests, no network, ~0.5s
+npm test                                  # 88 tests, no network, ~0.5s
 npm run test:watch
 node --test test/report-parser.test.js    # single file
 
@@ -88,6 +88,20 @@ If BFRO changes that markup, this is what breaks. The fixtures in `test/fixtures
 - **Failures are recorded, not swallowed.** `getReportDetails` throws; callers collect ids into `failedReports` and write them to `bfro_data/logs/failed_reports_*.json`.
 - **The geocoder logs through an injectable `this.log`**, so tests can silence it — the `node:test` IPC channel cannot cope with its per-report output volume.
 - Never log API key material, not even truncated. The old `geocode` path printed key prefixes on every run.
+
+## Versioning and CHANGELOG
+
+Semantic versioning, tracked in `CHANGELOG.md` ([Keep a Changelog](https://keepachangelog.com/) format). Current: **2.0.0**.
+
+This is a data tool, not a library, so "breaking" covers three surfaces:
+
+1. **CLI** — command or flag behaviour (e.g. `test` no longer writing by default).
+2. **Export formats** — CSV columns, GeoJSON properties.
+3. **Record shape** in `bfro_sightings.json`.
+
+A change that silently alters what lands in the database is breaking even when no signature changes. Renaming a CSV column is a major bump; adding one is minor.
+
+Every user-visible change goes under `## [Unreleased]` in `CHANGELOG.md` as part of the same commit. On release: move the entries under a version heading with the date, bump `package.json`, tag `vX.Y.Z`.
 
 ## Docs
 

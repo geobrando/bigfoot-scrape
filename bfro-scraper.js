@@ -514,7 +514,13 @@ class BFROScraper {
                 // previous version held everything in memory and saved once at
                 // the very end, so any crash discarded the entire run.
                 if (allSightings.length > 0) {
-                    await this.saveSightingsData(allSightings, { reason: 'checkpoint' });
+                    // overwrite: a full scrape is an authoritative refresh, so
+                    // existing reports are re-read from source. Geocoding is
+                    // preserved by merge().
+                    await this.saveSightingsData(allSightings, {
+                        reason: 'checkpoint',
+                        overwrite: true
+                    });
                     await this.saveTracking();
                     allSightings.length = 0;
                 }
@@ -539,7 +545,10 @@ class BFROScraper {
 
         // Anything left over from a state that failed part-way through.
         if (allSightings.length > 0) {
-            await this.saveSightingsData(allSightings, { reason: 'checkpoint' });
+            await this.saveSightingsData(allSightings, {
+                reason: 'checkpoint',
+                overwrite: true
+            });
         }
 
         const totalScraped = stateResults.reduce((sum, r) => sum + r.reportsScraped, 0);

@@ -56,6 +56,27 @@ test('a re-scrape does not clobber coordinates the geocoder added', async () => 
     assert.equal(saved.latitude, 47.5);
 });
 
+// A full scrape is an authoritative refresh. Merging without overwrite meant a
+// re-scrape added new reports but silently left every existing one untouched,
+// so re-scraping to pick up a parser fix did nothing.
+test('a full scrape refreshes existing reports, not just new ones', async () => {
+    const scraper = await tempScraper([
+        { id: '1', observed: 'old text', latitude: 47.5, longitude: -122.3 }
+    ]);
+
+    await scraper.saveSightingsData(
+        [{ id: '1', observed: 'old text', season: 'Fall' }, { id: '2', season: 'Winter' }],
+        { overwrite: true }
+    );
+
+    const saved = await scraper.db.load();
+    const refreshed = saved.find(r => r.id === '1');
+
+    assert.equal(saved.length, 2);
+    assert.equal(refreshed.season, 'Fall', 'existing report must pick up the new field');
+    assert.equal(refreshed.latitude, 47.5, 'and keep its coordinates');
+});
+
 test('loadSightingsData returns an empty array before the first scrape', async () => {
     const scraper = await tempScraper();
     assert.deepEqual(await scraper.loadSightingsData(), []);

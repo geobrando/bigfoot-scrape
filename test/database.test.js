@@ -94,6 +94,50 @@ test('merge with overwrite preserves geocoding the scraper cannot produce', asyn
     assert.equal(saved.service, 'opencage');
 });
 
+// A re-scrape emits `geocoded: false`. Spreading incoming over existing let that
+// flip an already-geocoded report to false while its coordinates survived.
+test('merge with overwrite does not un-geocode a geocoded report', async () => {
+    const db = await tempDb([
+        { id: '1', latitude: 47.5, longitude: -122.3, geocoded: true, service: 'opencage' }
+    ]);
+
+    await db.merge([{ id: '1', title: 'rescraped', geocoded: false }], { overwrite: true });
+
+    const [saved] = await db.load();
+    assert.equal(saved.geocoded, true);
+    assert.equal(saved.latitude, 47.5);
+});
+
+// The old parser wrote `title`; the current one writes `reportTitle`. A refresh
+// must not leave the superseded field behind.
+test('merge with overwrite drops fields the new parse no longer produces', async () => {
+    const db = await tempDb([
+        { id: '1', title: 'Old title (Show Printer-friendly Version)', latitude: 47.5 }
+    ]);
+
+    await db.merge([{ id: '1', reportTitle: 'Clean title' }], { overwrite: true });
+
+    const [saved] = await db.load();
+    assert.equal(saved.reportTitle, 'Clean title');
+    assert.equal(saved.title, undefined, 'stale field from the old parser must be gone');
+    assert.equal(saved.latitude, 47.5, 'geocoding still preserved');
+});
+
+test('merge with overwrite refreshes fields the old parse missed entirely', async () => {
+    const db = await tempDb([
+        { id: '1', observed: 'a sighting', latitude: 47.5, longitude: -122.3 }
+    ]);
+
+    await db.merge([
+        { id: '1', observed: 'a sighting', season: 'Fall', month: 'October' }
+    ], { overwrite: true });
+
+    const [saved] = await db.load();
+    assert.equal(saved.season, 'Fall', 'season was absent from every stored report');
+    assert.equal(saved.month, 'October');
+    assert.equal(saved.longitude, -122.3);
+});
+
 test('merge never trips the shrink guard', async () => {
     const db = await tempDb(reports(5000));
     const result = await db.merge([{ id: 'new', title: 'x' }]);
